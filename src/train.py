@@ -1110,35 +1110,40 @@ def main() -> None:
                             x_t=x_t,
                         )
 
+                loss_is_finite = bool(torch.isfinite(loss).all().item())
+                step_applied = False
                 opt.zero_grad(set_to_none=True)
-                if scaler.is_enabled():
+                if not loss_is_finite:
+                    if global_step % 50 == 0 or global_step < 50:
+                        print(f"[train][WARN] Non-finite loss ({float(loss.detach().item())}) at epoch={epoch} step={global_step}; skipping update.")
+                elif scaler.is_enabled():
+                    scale_before = scaler.get_scale()
                     scaler.scale(loss).backward()
                     scaler.unscale_(opt)
                     torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
                     scaler.step(opt)
                     scaler.update()
+                    step_applied = (scaler.get_scale() >= scale_before)
                 else:
                     loss.backward()
                     torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
                     opt.step()
+                    step_applied = True
 
-                if scheduler is not None:
-                    if scaler.is_enabled():
-                        scale_tmp = scaler.get_scale()
-                        if scale_tmp == scaler.get_scale():
-                            scheduler.step()
-                    else:
-                        scheduler.step()
+                if scheduler is not None and step_applied:
+                    scheduler.step()
 
-                if ema is not None:
+                if ema is not None and step_applied:
                     ema.update_parameters(model)
                     if ema_buffer_pairs is not None:
                         for eb, b in ema_buffer_pairs:
                             eb.copy_(b)
 
             global_step += 1
-            epoch_loss_sum += loss.item()
-            epoch_steps += 1
+            loss_val = float(loss.detach().item())
+            if math.isfinite(loss_val):
+                epoch_loss_sum += loss_val
+                epoch_steps += 1
 
             if use_two_priors:
                 epoch_mse_z_sum += float(mse_z.detach().item())
@@ -1453,7 +1458,7 @@ def main() -> None:
                 ema.module.train()
 
         epoch_time = time.time() - epoch_start_time
-        avg_epoch_loss = epoch_loss_sum / epoch_steps
+        avg_epoch_loss = (epoch_loss_sum / epoch_steps) if epoch_steps > 0 else float("nan")
         avg_epoch_mse_z = (
             (epoch_mse_z_sum / max(1, epoch_steps)) if use_two_priors else None
         )
@@ -1614,8 +1619,8 @@ def main() -> None:
                 training_history=training_history,
             )
 
-        sel = val_loss if val_loss is not None else avg_epoch_loss
-        if sel < best_loss:
+        sel = val_loss if (val_loss is not None and math.isfinite(val_loss)) else avg_epoch_loss
+        if sel is not None and math.isfinite(sel) and sel < best_loss:
             best_loss = sel
             training_history["best_epoch"] = epoch
             training_history["best_loss"] = best_loss

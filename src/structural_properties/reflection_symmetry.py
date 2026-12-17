@@ -65,31 +65,36 @@ class ReflectionSymmetryProperty(StructuralProperty):
                 return base
 
             B = x_t.shape[0]
-            ab = alpha_bar_t
-            if ab.ndim == 0:
-                ab = ab.unsqueeze(0).expand(B)
-            sqrt_ab = ab.sqrt().view(B, 1, 1)
-            sqrt_1m = (1.0 - ab).sqrt().view(B, 1, 1)
+            # Compute Tweedie x0_hat and Chamfer/EMD symmetry loss in float32 to avoid AMP fp16 overflow
+            device_type = x_t.device.type if x_t.device.type in ("cuda", "cpu") else "cuda"
+            with torch.amp.autocast(device_type=device_type, enabled=False):
+                x_t_f = x_t.float()
+                pred_f = pred.float()
+                ab = alpha_bar_t.float()
+                if ab.ndim == 0:
+                    ab = ab.unsqueeze(0).expand(B)
+                sqrt_ab = ab.sqrt().view(B, 1, 1)
+                sqrt_1m = (1.0 - ab).clamp(min=0.0).sqrt().view(B, 1, 1)
 
-            x0_hat = (x_t - sqrt_1m * pred) / sqrt_ab.clamp(min=1e-8)
+                x0_hat = (x_t_f - sqrt_1m * pred_f) / sqrt_ab.clamp(min=1e-4)
 
-            reflect = torch.eye(3, device=x0_hat.device, dtype=x0_hat.dtype)
-            reflect[axis, axis] = -1
-            x0_hat_reflected = x0_hat @ reflect
+                reflect = torch.eye(3, device=x0_hat.device, dtype=torch.float32)
+                reflect[axis, axis] = -1.0
+                x0_hat_reflected = x0_hat @ reflect
 
-            if metric == "emd":
-                sym_loss_per_sample = earth_movers_distance(x0_hat, x0_hat_reflected)
-            else:
-                sym_loss_per_sample = chamfer_distance(x0_hat, x0_hat_reflected)
+                if metric == "emd":
+                    sym_loss_per_sample = earth_movers_distance(x0_hat, x0_hat_reflected)
+                else:
+                    sym_loss_per_sample = chamfer_distance(x0_hat, x0_hat_reflected)
 
-            snr_weight = ab.view(B)
-            sym_loss = (snr_weight * sym_loss_per_sample).mean()
+                snr_weight = ab.view(B)
+                sym_loss = (snr_weight * sym_loss_per_sample).mean()
 
             if warmup_steps > 0:
                 warmup_factor = min(1.0, float(current_step) / float(warmup_steps))
             else:
                 warmup_factor = 1.0
-            return base + (weight * warmup_factor * sym_loss)
+            return base.float() + (weight * warmup_factor * sym_loss)
 
         return _loss
 

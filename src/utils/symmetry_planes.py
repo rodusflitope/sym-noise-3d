@@ -378,10 +378,15 @@ def sample_normalized_point_cloud(
             points_tensor_half = torch.from_numpy(points_half).float()
             points_tensor_reflected = points_tensor_half.clone()
             points_tensor_reflected[:, symmetry_axis] *= -1
-            points_tensor = torch.cat([points_tensor_half, points_tensor_reflected], dim=0)
+            # Palindromic pairing (i <-> N-1-i) to match SymmetricNoiseWrapper (mode='reflected')
+            # and order_point_cloud_for_symmetry
+            points_tensor_reflected_flipped = points_tensor_reflected.flip(dims=[0])
             if num_points % 2 != 0:
-                extra = mesh.sample(1)
-                points_tensor = torch.cat([points_tensor, torch.from_numpy(extra).float()], dim=0)
+                extra = torch.from_numpy(mesh.sample(1)).float()
+                extra[:, symmetry_axis] = 0.0
+                points_tensor = torch.cat([points_tensor_half, extra, points_tensor_reflected_flipped], dim=0)
+            else:
+                points_tensor = torch.cat([points_tensor_half, points_tensor_reflected_flipped], dim=0)
         else:
             points = mesh.sample(num_points)
             points_tensor = torch.from_numpy(points).float()

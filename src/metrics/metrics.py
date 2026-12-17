@@ -41,11 +41,12 @@ def square_distance(src, dst):
     B, N, _ = src.shape
     _, M, _ = dst.shape
 
-    dist = -2 * torch.matmul(src, dst.permute(0, 2, 1))
-
-    dist += torch.sum(src ** 2, -1).view(B, N, 1)
-
-    dist += torch.sum(dst ** 2, -1).view(B, 1, M)
+    # Always compute squared distances in float32 to prevent fp16 matmul/square overflow (-inf/NaN)
+    src_f = src.float()
+    dst_f = dst.float()
+    dist = -2.0 * torch.matmul(src_f, dst_f.permute(0, 2, 1))
+    dist = dist + torch.sum(src_f ** 2, -1).view(B, N, 1)
+    dist = dist + torch.sum(dst_f ** 2, -1).view(B, 1, M)
 
     return torch.clamp(dist, min=0.0)
 
